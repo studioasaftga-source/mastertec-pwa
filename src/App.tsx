@@ -16,6 +16,7 @@ type TipoPeca =
   | 'outro'
 type TelaPrincipal =
   | 'entrada'
+  | 'nova_os'
   | 'ordens'
   | 'comissoes'
 type VeiculoEncontrado = {
@@ -32,6 +33,8 @@ type FuncionarioLocal = {
   codigo_acesso: string
   empresa_id: string | null
   usa_comissao: boolean
+  pode_dar_entrada: boolean
+  pode_criar_os: boolean
 }
 type DadosSalvos = {
   tipoEntrada: TipoEntrada
@@ -55,9 +58,15 @@ type OrdemServicoPWA = {
   empresa_id: string
   entrada_id: string | null
   responsavel_id: string | null
+  criado_por_id?: string | null
   numero: number | null
   titulo: string
   cliente_nome: string | null
+  telefone?: string | null
+  placa?: string | null
+  modelo?: string | null
+  ano?: number | null
+  tipo_os?: string | null
   descricao: string | null
   status: string
   prioridade: string
@@ -204,6 +213,20 @@ function obterMesDaDataCuiaba(
     month: '2-digit',
   }).format(date)
 }
+async function buscarPermissoesPWA(codigo: string): Promise<{ pode_dar_entrada: boolean; pode_criar_os: boolean }> {
+  const { data, error } = await supabase.rpc(
+    'buscar_permissoes_pwa_por_codigo',
+    { p_codigo: codigo },
+  )
+  if (error) throw error
+  const permissao = Array.isArray(data) ? data[0] : null
+  if (!permissao) throw new Error('Funcionário sem permissões ativas no PWA.')
+  return {
+    pode_dar_entrada: Boolean(permissao.pode_dar_entrada),
+    pode_criar_os: Boolean(permissao.pode_criar_os),
+  }
+}
+
 function App() {
   const [
     funcionario,
@@ -370,6 +393,19 @@ function App() {
   const ultimaPlacaConsultada = useRef('')
   const restauracaoConcluida = useRef(false)
   const finalizacaoEmAndamento = useRef(false)
+  const [tipoNovaOS, setTipoNovaOS] = useState<TipoEntrada>('veiculo')
+  const [novaOSCliente, setNovaOSCliente] = useState('')
+  const [novaOSTelefone, setNovaOSTelefone] = useState('')
+  const [novaOSPlaca, setNovaOSPlaca] = useState('')
+  const [novaOSModelo, setNovaOSModelo] = useState('')
+  const [novaOSAno, setNovaOSAno] = useState('')
+  const [novaOSTipoPeca, setNovaOSTipoPeca] = useState<TipoPeca | ''>('')
+  const [novaOSDescricaoPeca, setNovaOSDescricaoPeca] = useState('')
+  const [novaOSDescricaoServico, setNovaOSDescricaoServico] = useState('')
+  const [novaOSObservacoes, setNovaOSObservacoes] = useState('')
+  const [criandoOSDireta, setCriandoOSDireta] = useState(false)
+  const [novaOSLinhasServico, setNovaOSLinhasServico] = useState<LinhaServico[]>([criarLinhaServico()])
+  const [novaOSLinhasPecas, setNovaOSLinhasPecas] = useState<LinhaServico[]>([criarLinhaServico()])
   useEffect(() => {
     let ativo = true
 
@@ -394,6 +430,7 @@ function App() {
           if (error) throw error
 
           if (data && data.usa_comissao === true && CODIGOS_COM_SENHA[data.codigo_acesso]) {
+            const permissoes = await buscarPermissoesPWA(data.codigo_acesso)
             localStorage.removeItem(FUNCIONARIO_STORAGE_KEY)
             if (ativo) {
               setFuncionario({
@@ -402,6 +439,7 @@ function App() {
                 codigo_acesso: data.codigo_acesso,
                 empresa_id: data.empresa_id ?? null,
                 usa_comissao: true,
+                ...permissoes,
               })
             }
             return
@@ -445,12 +483,19 @@ function App() {
           return
         }
 
+        const permissoes = await buscarPermissoesPWA(codigo)
+        if (!permissoes.pode_dar_entrada && !permissoes.pode_criar_os) {
+          localStorage.removeItem(FUNCIONARIO_STORAGE_KEY)
+          return
+        }
+
         const funcionarioLocal: FuncionarioLocal = {
           id: perfil.id,
           nome: perfil.nome,
           codigo_acesso: perfil.codigo_acesso,
           empresa_id: perfil.empresa_id ?? null,
           usa_comissao: false,
+          ...permissoes,
         }
         localStorage.setItem(FUNCIONARIO_STORAGE_KEY, JSON.stringify(funcionarioLocal))
         if (ativo) setFuncionario(funcionarioLocal)
@@ -470,8 +515,25 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if (funcionario && !funcionario.usa_comissao && telaPrincipal !== 'entrada') {
-      setTelaPrincipal('entrada')
+    if (!funcionario) return
+
+    if (telaPrincipal === 'entrada' && !funcionario.pode_dar_entrada) {
+      setTelaPrincipal(funcionario.pode_criar_os ? 'nova_os' : 'entrada')
+      setOrdemAberta(null)
+      return
+    }
+
+    if (telaPrincipal === 'nova_os' && !funcionario.pode_criar_os) {
+      setTelaPrincipal(funcionario.pode_dar_entrada ? 'entrada' : 'ordens')
+      setOrdemAberta(null)
+      return
+    }
+
+    if (
+      (telaPrincipal === 'comissoes' && !funcionario.usa_comissao) ||
+      (telaPrincipal === 'ordens' && !funcionario.usa_comissao && !funcionario.pode_criar_os)
+    ) {
+      setTelaPrincipal(funcionario.pode_dar_entrada ? 'entrada' : 'nova_os')
       setOrdemAberta(null)
     }
   }, [funcionario, telaPrincipal])
@@ -522,12 +584,14 @@ function App() {
           throw new Error('A conta autenticada não corresponde ao código informado.')
         }
 
+        const permissoes = await buscarPermissoesPWA(codigo)
         funcionarioLocal = {
           id: perfil.id,
           nome: perfil.nome,
           codigo_acesso: perfil.codigo_acesso,
           empresa_id: perfil.empresa_id ?? null,
           usa_comissao: true,
+          ...permissoes,
         }
         localStorage.removeItem(FUNCIONARIO_STORAGE_KEY)
       } else {
@@ -552,12 +616,18 @@ function App() {
           throw new Error('Este funcionário precisa entrar com código e senha.')
         }
 
+        const permissoes = await buscarPermissoesPWA(codigo)
+        if (!permissoes.pode_dar_entrada && !permissoes.pode_criar_os) {
+          throw new Error('Este funcionário não possui acesso liberado ao PWA.')
+        }
+
         funcionarioLocal = {
           id: perfil.id,
           nome: perfil.nome,
           codigo_acesso: perfil.codigo_acesso,
           empresa_id: perfil.empresa_id ?? null,
           usa_comissao: false,
+          ...permissoes,
         }
         localStorage.setItem(FUNCIONARIO_STORAGE_KEY, JSON.stringify(funcionarioLocal))
       }
@@ -577,7 +647,7 @@ function App() {
   }
 
   async function trocarFuncionario() {
-    if (enviando) return
+    if (enviando || criandoOSDireta) return
     const confirmar = window.confirm(
       'Deseja sair da conta deste funcionário neste celular?',
     )
@@ -649,7 +719,7 @@ function App() {
       if (
         !funcionario?.id ||
         !funcionario.codigo_acesso ||
-        !funcionario.usa_comissao
+        (!funcionario.usa_comissao && !funcionario.pode_criar_os)
       ) {
         return
       }
@@ -658,17 +728,32 @@ function App() {
           setCarregandoOrdens(true)
         }
         setErroOrdens('')
-        const {
-          data,
-          error,
-        } = await supabase.rpc('buscar_minhas_ordens_com_competencia')
-        if (error) {
-          throw error
+        const ordensUnicas = new Map<string, OrdemServicoPWA>()
+
+        // Técnicos com comissão continuam vendo as O.S. atribuídas a eles.
+        if (funcionario.usa_comissao) {
+          const { data, error } = await supabase.rpc('buscar_minhas_ordens_com_dados')
+          if (error) throw error
+          for (const ordem of (data ?? []) as OrdemServicoPWA[]) {
+            ordensUnicas.set(ordem.id, ordem)
+          }
         }
-        let ordensAtualizadas =
-          await anexarNomesClientes(
-            (data ?? []) as OrdemServicoPWA[],
-          )
+
+        // Qualquer funcionário autorizado a criar O.S. vê as que ele próprio criou.
+        if (funcionario.pode_criar_os) {
+          const { data, error } = await supabase.rpc('buscar_minhas_os_criadas_pwa', {
+            p_codigo: funcionario.codigo_acesso,
+          })
+          if (error) throw error
+          for (const ordem of (data ?? []) as OrdemServicoPWA[]) {
+            const anterior = ordensUnicas.get(ordem.id)
+            ordensUnicas.set(ordem.id, { ...(anterior ?? {} as OrdemServicoPWA), ...ordem })
+          }
+        }
+
+        let ordensAtualizadas = await anexarNomesClientes(
+          Array.from(ordensUnicas.values()),
+        )
         // Para a O.S. atualmente aberta, consulta também a tabela diretamente.
         // Isso evita que o PWA fique com status antigo quando o painel acabou
         // de encerrar a O.S. ou alterou o responsável.
@@ -704,10 +789,11 @@ function App() {
                 .eq('id', ordemAbertaIdAtual)
                 .maybeSingle()
             if (!erroDireto && ordemDireta) {
-              const ordemDiretaComCliente =
-                (await anexarNomesClientes([
-                  ordemDireta as OrdemServicoPWA,
-                ]))[0]
+              const ordemDoResultadoRPC = ordensAtualizadas.find(ordem => ordem.id === ordemAbertaIdAtual)
+              const ordemDiretaComCliente = (await anexarNomesClientes([{
+                ...(ordemDireta as OrdemServicoPWA),
+                ...(ordemDoResultadoRPC ?? {}),
+              }]))[0]
               const indice = ordensAtualizadas.findIndex(
                 ordem => ordem.id === ordemAbertaIdAtual,
               )
@@ -766,6 +852,8 @@ function App() {
     }, [
       funcionario?.id,
       funcionario?.codigo_acesso,
+      funcionario?.usa_comissao,
+      funcionario?.pode_criar_os,
       ordemAbertaIdAtual,
     ])
   useEffect(() => {
@@ -804,7 +892,7 @@ function App() {
     const encerradasDoMes = minhasOrdens.filter(
       ordem =>
         statusOSFechada(ordem.status) &&
-        obterMesDaDataCuiaba(ordem.data_conclusao) === mesOS,
+        (!funcionario?.usa_comissao || obterMesDaDataCuiaba(ordem.data_conclusao) === mesOS),
     )
     const ordenarMaisRecentes = (
       primeira: OrdemServicoPWA,
@@ -826,7 +914,7 @@ function App() {
       ordenarMaisRecentes(a, b, 'data_conclusao'),
     )
     return [...abertas, ...encerradasDoMes]
-  }, [minhasOrdens, mesOS])
+  }, [minhasOrdens, mesOS, funcionario?.usa_comissao])
   const comissoesDoMes = minhasOrdens.filter(ordem => {
     if (!statusEntraNaComissao(ordem.status)) return false
     const competencia = ordem.competencia_comissao
@@ -886,6 +974,32 @@ function App() {
     if (!funcionario?.id) {
       return null
     }
+
+    if (funcionario.pode_criar_os) {
+      try {
+        const { data: minhasCriadas, error: erroMinhasCriadas } = await supabase.rpc(
+          'buscar_minhas_os_criadas_pwa',
+          { p_codigo: funcionario.codigo_acesso },
+        )
+        if (erroMinhasCriadas) throw erroMinhasCriadas
+        const ordemCriada = ((minhasCriadas ?? []) as OrdemServicoPWA[]).find(
+          ordem => ordem.id === ordemId,
+        ) || null
+        if (ordemCriada) {
+          setMinhasOrdens(anterior => {
+            const existe = anterior.some(ordem => ordem.id === ordemId)
+            return existe
+              ? anterior.map(ordem => ordem.id === ordemId ? ordemCriada : ordem)
+              : [ordemCriada, ...anterior]
+          })
+          setOrdemAberta(ordemCriada)
+          return ordemCriada
+        }
+      } catch (error) {
+        console.warn('Não foi possível consultar a O.S. criada pelo funcionário:', error)
+      }
+    }
+
     // Primeiro lê diretamente a O.S. pelo ID. O status retornado aqui é o
     // estado atual do banco, inclusive depois que o painel a encerrou.
     try {
@@ -919,10 +1033,15 @@ function App() {
           .eq('id', ordemId)
           .maybeSingle()
       if (!erroDireto && ordemDireta) {
-        const ordemComCliente =
-          (await anexarNomesClientes([
-            ordemDireta as OrdemServicoPWA,
-          ]))[0]
+        let ordemParaAtualizar = ordemDireta as OrdemServicoPWA
+        if (!ordemDireta.entrada_id) {
+          const { data: ordensComDados, error: erroDados } = await supabase.rpc('buscar_minhas_ordens_com_dados')
+          if (!erroDados) {
+            const ordemComDados = (ordensComDados ?? []).find((item: OrdemServicoPWA) => item.id === ordemId)
+            if (ordemComDados) ordemParaAtualizar = { ...ordemParaAtualizar, ...ordemComDados }
+          }
+        }
+        const ordemComCliente = (await anexarNomesClientes([ordemParaAtualizar]))[0]
         setMinhasOrdens(anterior => {
           const existe = anterior.some(
             ordem => ordem.id === ordemId,
@@ -947,7 +1066,7 @@ function App() {
     const {
       data,
       error,
-    } = await supabase.rpc('buscar_minhas_ordens_com_competencia')
+    } = await supabase.rpc('buscar_minhas_ordens_com_dados')
     if (error) {
       throw error
     }
@@ -968,7 +1087,7 @@ function App() {
   async function abrirMinhaOS(
     ordem: OrdemServicoPWA,
   ) {
-    if (!funcionario?.usa_comissao) {
+    if (!funcionario) {
       return
     }
     try {
@@ -1013,29 +1132,29 @@ function App() {
               error: null,
             })
       const tarefasPromise =
-        supabase
-          .from('os_tarefas')
-          .select(
-            `
-            id,
-            ordem_servico_id,
-            responsavel_id,
-            titulo,
-            descricao,
-            quantidade,
-            valor_unitario,
-            valor_total,
-            ordem,
-            tipo
-          `,
-          )
-          .eq(
-            'ordem_servico_id',
-            ordemParaAbrir.id,
-          )
-          .order('ordem', {
-            ascending: true,
-          })
+        ordemParaAbrir.criado_por_id === funcionario.id
+          ? supabase.rpc('buscar_itens_minha_os_criada_pwa', {
+              p_codigo: funcionario.codigo_acesso,
+              p_ordem_servico_id: ordemParaAbrir.id,
+            })
+          : supabase
+              .from('os_tarefas')
+              .select(
+                `
+                id,
+                ordem_servico_id,
+                responsavel_id,
+                titulo,
+                descricao,
+                quantidade,
+                valor_unitario,
+                valor_total,
+                ordem,
+                tipo
+              `,
+              )
+              .eq('ordem_servico_id', ordemParaAbrir.id)
+              .order('ordem', { ascending: true })
       const [
         entradaResult,
         tarefasResult,
@@ -1050,7 +1169,24 @@ function App() {
         throw tarefasResult.error
       }
       setEntradaDaOrdem(
-        entradaResult.data as EntradaOS | null,
+        (entradaResult.data as EntradaOS | null) ??
+          (!ordemParaAbrir.entrada_id ? {
+            id: '',
+            empresa_id: ordemParaAbrir.empresa_id,
+            placa: ordemParaAbrir.placa ?? null,
+            ano: ordemParaAbrir.ano ?? null,
+            modelo: ordemParaAbrir.modelo ?? null,
+            cliente_nome: ordemParaAbrir.cliente_nome ?? null,
+            telefone: ordemParaAbrir.telefone ?? null,
+            observacao: ordemParaAbrir.observacoes ?? null,
+            frota: null,
+            criado_em: ordemParaAbrir.data_entrada,
+            tipo_entrada: ordemParaAbrir.tipo_os ?? 'peca',
+            tipo_peca: null,
+            descricao_peca: ordemParaAbrir.descricao ?? null,
+            foto_url: null,
+            foto_url_2: null,
+          } as EntradaOS : null),
       )
       const tarefas =
         (tarefasResult.data ??
@@ -1293,6 +1429,57 @@ function App() {
     totalDasLinhas(linhasPecas)
   const totalOrdemAberta =
     totalServicos + totalPecas
+  async function salvarMinhaOSCriada() {
+    if (!ordemAberta || !funcionario || ordemAberta.criado_por_id !== funcionario.id) return
+    if (finalizacaoEmAndamento.current) return
+    if (!osEditavel) {
+      alert('Esta O.S. está encerrada ou cancelada e não pode mais ser alterada.')
+      return
+    }
+
+    const linhas = [
+      ...linhasServico.map(linha => ({ ...linha, tipo: 'servico' as const })),
+      ...linhasPecas.map(linha => ({ ...linha, tipo: 'peca' as const })),
+    ]
+    const linhasComDescricao = linhas.filter(linha => linha.descricao.trim())
+    const itens = linhasComDescricao.map((linha, index) => ({
+      id: linha.id || null,
+      tipo: linha.tipo,
+      descricao: linha.descricao.trim(),
+      quantidade: linha.quantidade.trim() ? converterNumero(linha.quantidade) : 1,
+      valor_unitario: linha.valor.trim() ? converterNumero(linha.valor) : 0,
+      ordem: index + 1,
+    }))
+
+    if (itens.some(item => !Number.isFinite(item.quantidade) || item.quantidade <= 0)) {
+      alert('A quantidade de cada item deve ser maior que zero.')
+      return
+    }
+    if (itens.some(item => !Number.isFinite(item.valor_unitario) || item.valor_unitario < 0)) {
+      alert('O valor dos itens não pode ser negativo.')
+      return
+    }
+
+    try {
+      finalizacaoEmAndamento.current = true
+      setFinalizandoOS(true)
+      const { error } = await supabase.rpc('salvar_itens_minha_os_criada_pwa', {
+        p_codigo: funcionario.codigo_acesso,
+        p_ordem_servico_id: ordemAberta.id,
+        p_itens: itens,
+      })
+      if (error) throw error
+      alert('Alterações da O.S. salvas com sucesso!')
+      await abrirMinhaOS(ordemAberta)
+      await carregarMinhasOrdens(false)
+    } catch (error: any) {
+      console.error('ERRO AO SALVAR O.S. CRIADA:', error)
+      alert(error?.message || 'Não foi possível salvar as alterações da O.S.')
+    } finally {
+      finalizacaoEmAndamento.current = false
+      setFinalizandoOS(false)
+    }
+  }
   async function finalizarEnviarOS() {
     if (
       !ordemAberta ||
@@ -2579,6 +2766,94 @@ setVeiculoEncontrado(
     }
   }
 
+  function limparFormularioOSDireta() {
+    setTipoNovaOS('veiculo')
+    setNovaOSCliente('')
+    setNovaOSTelefone('')
+    setNovaOSPlaca('')
+    setNovaOSModelo('')
+    setNovaOSAno('')
+    setNovaOSTipoPeca('')
+    setNovaOSDescricaoPeca('')
+    setNovaOSDescricaoServico('')
+    setNovaOSObservacoes('')
+    setNovaOSLinhasServico([criarLinhaServico()])
+    setNovaOSLinhasPecas([criarLinhaServico()])
+  }
+
+  function atualizarLinhaNovaOS(tipo: 'servico' | 'peca', index: number, campo: 'descricao' | 'quantidade' | 'valor', valor: string) {
+    const setter = tipo === 'servico' ? setNovaOSLinhasServico : setNovaOSLinhasPecas
+    setter(anterior => {
+      const novas = [...anterior]
+      novas[index] = { ...novas[index], [campo]: valor }
+      return novas
+    })
+  }
+
+  function adicionarLinhaNovaOS(tipo: 'servico' | 'peca') {
+    const setter = tipo === 'servico' ? setNovaOSLinhasServico : setNovaOSLinhasPecas
+    setter(anterior => [...anterior, criarLinhaServico()])
+  }
+
+  function removerLinhaNovaOS(tipo: 'servico' | 'peca', index: number) {
+    const setter = tipo === 'servico' ? setNovaOSLinhasServico : setNovaOSLinhasPecas
+    setter(anterior => anterior.filter((_, i) => i !== index))
+  }
+  async function criarOSDireta() {
+    if (!funcionario?.pode_criar_os || criandoOSDireta) return
+
+
+    const todasAsLinhas = [
+      ...novaOSLinhasServico.map(linha => ({ tipo: 'servico' as const, linha })),
+      ...novaOSLinhasPecas.map(linha => ({ tipo: 'peca' as const, linha })),
+    ]
+    const linhasSemDescricao = todasAsLinhas.filter(item =>
+      !item.linha.descricao.trim() && item.linha.valor.trim() !== ''
+    )
+    if (linhasSemDescricao.length > 0) return alert('Preencha a descrição dos itens que você começou a informar.')
+
+    const itensOS = todasAsLinhas
+      .filter(item => item.linha.descricao.trim())
+      .map((item, index) => ({
+        tipo: item.tipo,
+        descricao: item.linha.descricao.trim(),
+        quantidade: item.linha.quantidade.trim() ? converterNumero(item.linha.quantidade) : 1,
+        valor_unitario: converterNumero(item.linha.valor),
+        ordem: index + 1,
+      }))
+
+
+    if (itensOS.some(item => !Number.isFinite(item.quantidade) || item.quantidade <= 0)) return alert('A quantidade de cada item deve ser maior que zero.')
+    if (itensOS.some(item => !Number.isFinite(item.valor_unitario) || item.valor_unitario < 0)) return alert('O valor dos itens não pode ser negativo.')
+    setCriandoOSDireta(true)
+    try {
+      const { data, error } = await supabase.rpc('criar_os_direta_com_itens_pwa', {
+        p_codigo: funcionario.codigo_acesso,
+        p_tipo: tipoNovaOS,
+        p_cliente_nome: novaOSCliente.trim(),
+        p_telefone: novaOSTelefone.trim() || null,
+        p_placa: tipoNovaOS === 'veiculo' ? novaOSPlaca.trim().toUpperCase() : null,
+        p_modelo: novaOSModelo.trim() || null,
+        p_ano: tipoNovaOS === 'veiculo' && novaOSAno.trim() ? Number.parseInt(novaOSAno, 10) : null,
+        p_tipo_peca: tipoNovaOS === 'peca' && novaOSTipoPeca ? novaOSTipoPeca : null,
+        p_descricao_peca: tipoNovaOS === 'peca' ? novaOSDescricaoPeca.trim() : null,
+        p_descricao_servico: novaOSDescricaoServico.trim(),
+        p_observacoes: novaOSObservacoes.trim() || null,
+        p_itens: itensOS,
+      })
+      if (error) throw error
+      console.log('O.S. direta criada:', data)
+      alert('O.S. criada com sucesso! Ela já está disponível no painel, aguardando a atribuição de um técnico.')
+      limparFormularioOSDireta()
+      setTelaPrincipal('ordens')
+    } catch (error: any) {
+      console.error('ERRO AO CRIAR O.S. DIRETA:', error)
+      alert(error?.message || 'Não foi possível criar a O.S. direta.')
+    } finally {
+      setCriandoOSDireta(false)
+    }
+  }
+
   if (!funcionario) {
     return (
       <main className="login-page">
@@ -2911,7 +3186,7 @@ setVeiculoEncontrado(
                 onClick={
                   trocarFuncionario
                 }
-                disabled={enviando}
+                disabled={enviando || criandoOSDireta}
                 style={{
                   padding: '6px 8px',
                   border:
@@ -2942,7 +3217,8 @@ setVeiculoEncontrado(
               maxWidth: '100%',
             }}
           >
-            <button
+            {funcionario.pode_dar_entrada && (
+<button
               type="button"
               onClick={() =>
                 setTelaPrincipal(
@@ -2971,8 +3247,32 @@ setVeiculoEncontrado(
             >
               🚚 NOVA ENTRADA
             </button>
+            )}
 
-            {funcionario.usa_comissao && (
+            {funcionario.pode_criar_os && (
+            <button
+              type="button"
+              onClick={() => {
+                setOrdemAberta(null)
+                setTelaPrincipal('nova_os')
+              }}
+              style={{
+                width: '100%',
+                minWidth: 0,
+                padding: '12px 8px',
+                border: telaPrincipal === 'nova_os' ? '2px solid #d71920' : '1px solid #444',
+                borderRadius: '10px',
+                background: telaPrincipal === 'nova_os' ? 'rgba(215,25,32,0.16)' : '#181818',
+                color: '#fff',
+                fontWeight: 900,
+                cursor: 'pointer',
+              }}
+            >
+              🛠️ NOVA O.S.
+            </button>
+            )}
+
+            {(funcionario.usa_comissao || funcionario.pode_criar_os) && (
             <button
               type="button"
               onClick={() =>
@@ -3039,7 +3339,7 @@ setVeiculoEncontrado(
           </div>
         </header>
 
-        {funcionario.usa_comissao && telaPrincipal ===
+        {(funcionario.usa_comissao || funcionario.pode_criar_os) && telaPrincipal ===
           'ordens' && (
           <section
             className="card"
@@ -3083,7 +3383,7 @@ setVeiculoEncontrado(
                         marginBottom: '4px',
                       }}
                     >
-                      O.S. atribuídas a{' '}
+                      O.S. criadas por você ou atribuídas a{' '}
                       <strong
                         style={{
                           color: '#fff',
@@ -3707,6 +4007,11 @@ setVeiculoEncontrado(
                               ''
                             }
                           />
+                          {!ordemAberta.entrada_id && ordemAberta.descricao && (
+                            <div style={{ marginTop: '8px' }}>
+                              <InfoCompacta label="SOLICITAÇÃO" valor={ordemAberta.descricao} />
+                            </div>
+                          )}
                         </div>
 
                         <div
@@ -4285,7 +4590,12 @@ setVeiculoEncontrado(
                         <button
                           type="button"
                           onClick={() =>
-                            void finalizarEnviarOS()
+                            void (
+                              ordemAberta.criado_por_id === funcionario.id &&
+                              (!funcionario.usa_comissao || ordemAberta.responsavel_id !== funcionario.id)
+                                ? salvarMinhaOSCriada()
+                                : finalizarEnviarOS()
+                            )
                           }
                           disabled={
                             finalizandoOS
@@ -4316,10 +4626,13 @@ setVeiculoEncontrado(
                           }}
                         >
                           {finalizandoOS
-                            ? 'ENVIANDO...'
-                            : ordemAberta.status === 'servico_finalizado'
-                              ? 'ATUALIZAR E ENVIAR'
-                              : 'FINALIZAR E ENVIAR'}
+                            ? 'SALVANDO...'
+                            : ordemAberta.criado_por_id === funcionario.id &&
+                              (!funcionario.usa_comissao || ordemAberta.responsavel_id !== funcionario.id)
+                              ? 'SALVAR ALTERAÇÕES'
+                              : ordemAberta.status === 'servico_finalizado'
+                                ? 'ATUALIZAR E ENVIAR'
+                                : 'FINALIZAR E ENVIAR'}
                         </button>
                       )}
                     </div>
@@ -4628,8 +4941,101 @@ setVeiculoEncontrado(
           </section>
         )}
 
-        {telaPrincipal ===
-          'entrada' && (
+        {funcionario.pode_criar_os && telaPrincipal === 'nova_os' && (
+          <section className="card" style={{ maxWidth: '700px', width: '100%' }}>
+            <h1>Nova Ordem de Serviço</h1>
+            <p className="description">A O.S. será enviada diretamente ao painel, sem entrada e sem técnico responsável.</p>
+            <div className="entry-type">
+              <label className="entry-type-title">Tipo da O.S.</label>
+              <div className="entry-type-options">
+                <button type="button" className={tipoNovaOS === 'veiculo' ? 'entry-type-button active' : 'entry-type-button'} onClick={() => setTipoNovaOS('veiculo')} disabled={criandoOSDireta}>
+                  <span className="entry-icon">🚗</span><span>Veículo</span><small>Caminhão, pickup etc.</small>
+                </button>
+                <button type="button" className={tipoNovaOS === 'peca' ? 'entry-type-button active' : 'entry-type-button'} onClick={() => setTipoNovaOS('peca')} disabled={criandoOSDireta}>
+                  <span className="entry-icon">🔧</span><span>Peça avulsa</span><small>Bomba, bico, turbina etc.</small>
+                </button>
+              </div>
+            </div>
+            {tipoNovaOS === 'veiculo' ? (
+              <>
+                <div className="form-group"><label>PLACA</label><input type="text" value={novaOSPlaca} onChange={event => setNovaOSPlaca(event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 7))} maxLength={7} disabled={criandoOSDireta} placeholder="ABC1D23" autoCapitalize="characters" autoCorrect="off" spellCheck={false} /></div>
+                <div className="form-group"><label>MODELO</label><input type="text" value={novaOSModelo} onChange={event => setNovaOSModelo(event.target.value)} disabled={criandoOSDireta} placeholder="Ex.: Volvo FH 540" /></div>
+                <div className="form-group"><label>ANO</label><input type="number" value={novaOSAno} onChange={event => setNovaOSAno(event.target.value)} disabled={criandoOSDireta} min="1900" max="2100" placeholder="Ano do veículo" /></div>
+              </>
+            ) : (
+              <>
+                <div className="form-group"><label>TIPO DE PEÇA *</label><select value={novaOSTipoPeca} onChange={event => setNovaOSTipoPeca(event.target.value as TipoPeca | "")} disabled={criandoOSDireta}><option value="">Não informado</option><option value="bomba">Bomba</option><option value="bico">Bico</option><option value="turbina">Turbina</option><option value="outro">Outro</option></select></div>
+                <div className="form-group"><label>DESCRIÇÃO / IDENTIFICAÇÃO DA PEÇA</label><textarea value={novaOSDescricaoPeca} onChange={event => setNovaOSDescricaoPeca(event.target.value)} rows={3} disabled={criandoOSDireta} placeholder="Ex.: Bomba Bosch CP4 + 6 bicos" /></div>
+                <div className="form-group"><label>MODELO DE APLICAÇÃO</label><input type="text" value={novaOSModelo} onChange={event => setNovaOSModelo(event.target.value)} disabled={criandoOSDireta} placeholder="Ex.: Volvo FH 540" /></div>
+              </>
+            )}
+            <div className="divider"><span>Dados do cliente</span></div>
+            <div className="form-group"><label>NOME COMPLETO DO CLIENTE</label><input type="text" value={novaOSCliente} onChange={event => setNovaOSCliente(event.target.value)} disabled={criandoOSDireta} placeholder="Nome completo" autoCapitalize="words" /></div>
+            <div className="form-group"><label>TELEFONE</label><input type="tel" value={novaOSTelefone} onChange={event => setNovaOSTelefone(event.target.value)} disabled={criandoOSDireta} placeholder="(00) 00000-0000" /></div>
+            <div className="divider"><span>Serviço solicitado</span></div>
+            <div className="form-group"><label>DESCRIÇÃO DO SERVIÇO</label><textarea value={novaOSDescricaoServico} onChange={event => setNovaOSDescricaoServico(event.target.value)} rows={4} disabled={criandoOSDireta} placeholder="Descreva o serviço solicitado pelo cliente..." /></div>
+            <div className="divider"><span>ITENS DA O.S.</span></div>
+            <datalist id="nova-os-sugestoes-servicos">
+              <option value="Diagnóstico" />
+              <option value="Diagnóstico eletrônico" />
+              <option value="Reparar e regular bomba" />
+              <option value="Reparar e regular bico" />
+              <option value="Reparar e regular turbina" />
+              <option value="Reparar e regular unidade" />
+              <option value="Remoção e instalação de bomba" />
+              <option value="Remoção e instalação de bico" />
+              <option value="Remoção e instalação de turbina" />
+              <option value="Remoção e instalação de unidade" />
+              <option value="KM rodado" />
+              <option value="Lavagem química" />
+              <option value="Teste do intercooler" />
+            </datalist>
+            <datalist id="nova-os-sugestoes-pecas">
+              <option value="Jogo de reparo" />
+              <option value="Bombinha alimentadora" />
+            </datalist>
+
+            <div style={{ marginTop: 12, padding: 14, border: '1px solid #303030', borderRadius: 10, background: '#111' }}>
+              <div style={{ color: '#fff', fontWeight: 900, marginBottom: 10 }}>SERVIÇOS</div>
+              {novaOSLinhasServico.map((linha, index) => (
+                <div key={`nova-os-servico-${index}`} style={{ padding: 10, marginBottom: 10, border: '1px solid #292929', borderRadius: 8 }}>
+                  <div className="form-group">
+                    <label>DESCRIÇÃO DO SERVIÇO</label>
+                    <input type="text" list="nova-os-sugestoes-servicos" value={linha.descricao} onChange={event => atualizarLinhaNovaOS('servico', index, 'descricao', event.target.value)} disabled={criandoOSDireta} placeholder="Digite para buscar um serviço..." />
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                    <div className="form-group"><label>QUANTIDADE</label><input type="text" inputMode="decimal" value={linha.quantidade} onChange={event => atualizarLinhaNovaOS('servico', index, 'quantidade', event.target.value)} disabled={criandoOSDireta} placeholder="1" /></div>
+                    <div className="form-group"><label>VALOR UNITÁRIO (R$)</label><input type="text" inputMode="decimal" value={linha.valor} onChange={event => atualizarLinhaNovaOS('servico', index, 'valor', event.target.value)} disabled={criandoOSDireta} placeholder="0,00" /></div>
+                  </div>
+                  <button type="button" onClick={() => removerLinhaNovaOS('servico', index)} disabled={criandoOSDireta} style={{ padding: '7px 10px', border: '1px solid #633', borderRadius: 7, background: '#241414', color: '#fff', fontWeight: 700 }}>REMOVER SERVIÇO</button>
+                </div>
+              ))}
+              <button type="button" onClick={() => adicionarLinhaNovaOS('servico')} disabled={criandoOSDireta} style={{ width: '100%', padding: 11, border: '1px dashed #555', borderRadius: 8, background: '#181818', color: '#fff', fontWeight: 800 }}>+ ADICIONAR SERVIÇO</button>
+            </div>
+
+            <div style={{ marginTop: 12, padding: 14, border: '1px solid #303030', borderRadius: 10, background: '#111' }}>
+              <div style={{ color: '#fff', fontWeight: 900, marginBottom: 10 }}>PEÇAS / PRODUTOS</div>
+              {novaOSLinhasPecas.map((linha, index) => (
+                <div key={`nova-os-peca-${index}`} style={{ padding: 10, marginBottom: 10, border: '1px solid #292929', borderRadius: 8 }}>
+                  <div className="form-group">
+                    <label>DESCRIÇÃO DA PEÇA / PRODUTO</label>
+                    <input type="text" list="nova-os-sugestoes-pecas" value={linha.descricao} onChange={event => atualizarLinhaNovaOS('peca', index, 'descricao', event.target.value)} disabled={criandoOSDireta} placeholder="Digite para buscar uma peça..." />
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                    <div className="form-group"><label>QUANTIDADE</label><input type="text" inputMode="decimal" value={linha.quantidade} onChange={event => atualizarLinhaNovaOS('peca', index, 'quantidade', event.target.value)} disabled={criandoOSDireta} placeholder="1" /></div>
+                    <div className="form-group"><label>VALOR UNITÁRIO (R$)</label><input type="text" inputMode="decimal" value={linha.valor} onChange={event => atualizarLinhaNovaOS('peca', index, 'valor', event.target.value)} disabled={criandoOSDireta} placeholder="0,00" /></div>
+                  </div>
+                  <button type="button" onClick={() => removerLinhaNovaOS('peca', index)} disabled={criandoOSDireta} style={{ padding: '7px 10px', border: '1px solid #633', borderRadius: 7, background: '#241414', color: '#fff', fontWeight: 700 }}>REMOVER PEÇA</button>
+                </div>
+              ))}
+              <button type="button" onClick={() => adicionarLinhaNovaOS('peca')} disabled={criandoOSDireta} style={{ width: '100%', padding: 11, border: '1px dashed #555', borderRadius: 8, background: '#181818', color: '#fff', fontWeight: 800 }}>+ ADICIONAR PEÇA / PRODUTO</button>
+            </div>
+            <div className="form-group"><label>OBSERVAÇÕES</label><textarea value={novaOSObservacoes} onChange={event => setNovaOSObservacoes(event.target.value)} rows={3} disabled={criandoOSDireta} placeholder="Informações adicionais..." /></div>
+            <button type="button" className="submit-button" onClick={() => void criarOSDireta()} disabled={criandoOSDireta}>{criandoOSDireta ? 'CRIANDO O.S...' : 'CRIAR O.S.'}</button>
+          </section>
+        )}
+
+        {funcionario.pode_dar_entrada && telaPrincipal === 'entrada' && (
           <section className="card">
             <h1>
               Registro de Entrada
