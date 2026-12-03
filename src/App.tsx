@@ -1,4 +1,4 @@
-import {
+﻿import {
   useCallback,
   useEffect,
   useMemo,
@@ -35,6 +35,7 @@ type FuncionarioLocal = {
   usa_comissao: boolean
   pode_dar_entrada: boolean
   pode_criar_os: boolean
+  pode_gerenciar_os: boolean
 }
 type DadosSalvos = {
   tipoEntrada: TipoEntrada
@@ -59,6 +60,8 @@ type OrdemServicoPWA = {
   entrada_id: string | null
   responsavel_id: string | null
   criado_por_id?: string | null
+  responsavel_nome?: string | null
+  criador_nome?: string | null
   numero: number | null
   titulo: string
   cliente_nome: string | null
@@ -76,6 +79,8 @@ type OrdemServicoPWA = {
   competencia_comissao: string | null
   observacoes: string | null
   percentual_comissao: number | null
+  percentual_desconto?: number | null
+  valor_desconto?: number | null
   valor_servicos: number | null
   valor_pecas: number | null
   valor_total: number | null
@@ -125,6 +130,7 @@ const FUNCIONARIO_STORAGE_KEY =
 // Somente os três técnicos com comissão usam senha individual no Supabase Auth.
 const CODIGOS_COM_SENHA: Record<string, string> = {
   '004': 'mar.004@dieselcenter.local',
+  '005': 'neguinho.005@dieselcenter.local',
   '008': 'rodrigo.008@dieselcenter.local',
   '009': 'talisson.009@dieselcenter.local',
 }
@@ -227,6 +233,12 @@ async function buscarPermissoesPWA(codigo: string): Promise<{ pode_dar_entrada: 
   }
 }
 
+async function verificarPermissaoGerenciarOSAtual(): Promise<boolean> {
+  const { data, error } = await supabase.rpc('pode_gerenciar_os_atual')
+  if (error) throw error
+  return data === true
+}
+
 function App() {
   const [
     funcionario,
@@ -280,6 +292,10 @@ function App() {
     ordemAberta,
     setOrdemAberta,
   ] = useState<OrdemServicoPWA | null>(null)
+  const [
+    modoEdicaoGerencialOS,
+    setModoEdicaoGerencialOS,
+  ] = useState(false)
   const [
     entradaDaOrdem,
     setEntradaDaOrdem,
@@ -406,6 +422,10 @@ function App() {
   const [criandoOSDireta, setCriandoOSDireta] = useState(false)
   const [novaOSLinhasServico, setNovaOSLinhasServico] = useState<LinhaServico[]>([criarLinhaServico()])
   const [novaOSLinhasPecas, setNovaOSLinhasPecas] = useState<LinhaServico[]>([criarLinhaServico()])
+  const [filtroGerencialOS, setFiltroGerencialOS] = useState<'todas' | 'criadas' | 'tecnico' | 'sem_tecnico'>('todas')
+  const [tecnicosFiltroOS, setTecnicosFiltroOS] = useState<Array<{ id: string; nome: string }>>([])
+  const [tecnicoSelecionadoOS, setTecnicoSelecionadoOS] = useState('')
+  const [percentualDescontoGerente, setPercentualDescontoGerente] = useState('0')
   useEffect(() => {
     let ativo = true
 
@@ -429,20 +449,28 @@ function App() {
 
           if (error) throw error
 
-          if (data && data.usa_comissao === true && CODIGOS_COM_SENHA[data.codigo_acesso]) {
-            const permissoes = await buscarPermissoesPWA(data.codigo_acesso)
-            localStorage.removeItem(FUNCIONARIO_STORAGE_KEY)
-            if (ativo) {
-              setFuncionario({
-                id: data.id,
-                nome: data.nome,
-                codigo_acesso: data.codigo_acesso,
-                empresa_id: data.empresa_id ?? null,
-                usa_comissao: true,
-                ...permissoes,
-              })
+          if (data && CODIGOS_COM_SENHA[data.codigo_acesso]) {
+            const podeGerenciarOS = data.codigo_acesso === '005'
+              ? await verificarPermissaoGerenciarOSAtual()
+              : false
+            const tecnicoComComissao = data.usa_comissao === true && data.codigo_acesso !== '005'
+
+            if (podeGerenciarOS || tecnicoComComissao) {
+              const permissoes = await buscarPermissoesPWA(data.codigo_acesso)
+              localStorage.removeItem(FUNCIONARIO_STORAGE_KEY)
+              if (ativo) {
+                setFuncionario({
+                  id: data.id,
+                  nome: data.nome,
+                  codigo_acesso: data.codigo_acesso,
+                  empresa_id: data.empresa_id ?? null,
+                  usa_comissao: data.usa_comissao === true,
+                  ...permissoes,
+                  pode_gerenciar_os: podeGerenciarOS,
+                })
+              }
+              return
             }
-            return
           }
 
           await supabase.auth.signOut()
@@ -496,6 +524,7 @@ function App() {
           empresa_id: perfil.empresa_id ?? null,
           usa_comissao: false,
           ...permissoes,
+          pode_gerenciar_os: false,
         }
         localStorage.setItem(FUNCIONARIO_STORAGE_KEY, JSON.stringify(funcionarioLocal))
         if (ativo) setFuncionario(funcionarioLocal)
@@ -518,7 +547,7 @@ function App() {
     if (!funcionario) return
 
     if (telaPrincipal === 'entrada' && !funcionario.pode_dar_entrada) {
-      setTelaPrincipal(funcionario.pode_criar_os ? 'nova_os' : 'entrada')
+      setTelaPrincipal(funcionario.pode_criar_os ? 'nova_os' : (funcionario.pode_gerenciar_os ? 'ordens' : 'entrada'))
       setOrdemAberta(null)
       return
     }
@@ -531,9 +560,9 @@ function App() {
 
     if (
       (telaPrincipal === 'comissoes' && !funcionario.usa_comissao) ||
-      (telaPrincipal === 'ordens' && !funcionario.usa_comissao && !funcionario.pode_criar_os)
+      (telaPrincipal === 'ordens' && !funcionario.usa_comissao && !funcionario.pode_criar_os && !funcionario.pode_gerenciar_os)
     ) {
-      setTelaPrincipal(funcionario.pode_dar_entrada ? 'entrada' : 'nova_os')
+      setTelaPrincipal(funcionario.pode_dar_entrada ? 'entrada' : (funcionario.pode_criar_os ? 'nova_os' : (funcionario.pode_gerenciar_os ? 'ordens' : 'entrada')))
       setOrdemAberta(null)
     }
   }, [funcionario, telaPrincipal])
@@ -579,9 +608,15 @@ function App() {
           .eq('role', 'funcionario')
           .maybeSingle()
 
-        if (erroPerfil || !perfil || perfil.codigo_acesso !== codigo || perfil.usa_comissao !== true) {
+        const podeGerenciarOS = codigo === '005'
+          ? await verificarPermissaoGerenciarOSAtual()
+          : false
+        const perfilAutorizado = perfil && perfil.codigo_acesso === codigo && (
+          (perfil.usa_comissao === true && codigo !== '005') || podeGerenciarOS
+        )
+        if (erroPerfil || !perfilAutorizado) {
           await supabase.auth.signOut()
-          throw new Error('A conta autenticada não corresponde ao código informado.')
+          throw new Error('A conta autenticada não corresponde às permissões deste funcionário.')
         }
 
         const permissoes = await buscarPermissoesPWA(codigo)
@@ -590,8 +625,9 @@ function App() {
           nome: perfil.nome,
           codigo_acesso: perfil.codigo_acesso,
           empresa_id: perfil.empresa_id ?? null,
-          usa_comissao: true,
+          usa_comissao: perfil.usa_comissao === true,
           ...permissoes,
+          pode_gerenciar_os: podeGerenciarOS,
         }
         localStorage.removeItem(FUNCIONARIO_STORAGE_KEY)
       } else {
@@ -628,6 +664,7 @@ function App() {
           empresa_id: perfil.empresa_id ?? null,
           usa_comissao: false,
           ...permissoes,
+          pode_gerenciar_os: false,
         }
         localStorage.setItem(FUNCIONARIO_STORAGE_KEY, JSON.stringify(funcionarioLocal))
       }
@@ -730,24 +767,32 @@ function App() {
         setErroOrdens('')
         const ordensUnicas = new Map<string, OrdemServicoPWA>()
 
-        // Técnicos com comissão continuam vendo as O.S. atribuídas a eles.
-        if (funcionario.usa_comissao) {
-          const { data, error } = await supabase.rpc('buscar_minhas_ordens_com_dados')
+        if (funcionario.pode_gerenciar_os) {
+          const { data, error } = await supabase.rpc('buscar_os_equipe_pwa', { p_ordem_servico_id: null })
           if (error) throw error
           for (const ordem of (data ?? []) as OrdemServicoPWA[]) {
             ordensUnicas.set(ordem.id, ordem)
           }
-        }
+        } else {
+          // Técnicos com comissão continuam vendo somente as O.S. atribuídas a eles.
+          if (funcionario.usa_comissao) {
+            const { data, error } = await supabase.rpc('buscar_minhas_ordens_com_dados')
+            if (error) throw error
+            for (const ordem of (data ?? []) as OrdemServicoPWA[]) {
+              ordensUnicas.set(ordem.id, ordem)
+            }
+          }
 
-        // Qualquer funcionário autorizado a criar O.S. vê as que ele próprio criou.
-        if (funcionario.pode_criar_os) {
-          const { data, error } = await supabase.rpc('buscar_minhas_os_criadas_pwa', {
-            p_codigo: funcionario.codigo_acesso,
-          })
-          if (error) throw error
-          for (const ordem of (data ?? []) as OrdemServicoPWA[]) {
-            const anterior = ordensUnicas.get(ordem.id)
-            ordensUnicas.set(ordem.id, { ...(anterior ?? {} as OrdemServicoPWA), ...ordem })
+          // Funcionários com permissão de criar O.S. continuam vendo somente as próprias.
+          if (funcionario.pode_criar_os) {
+            const { data, error } = await supabase.rpc('buscar_minhas_os_criadas_pwa', {
+              p_codigo: funcionario.codigo_acesso,
+            })
+            if (error) throw error
+            for (const ordem of (data ?? []) as OrdemServicoPWA[]) {
+              const anterior = ordensUnicas.get(ordem.id)
+              ordensUnicas.set(ordem.id, { ...(anterior ?? {} as OrdemServicoPWA), ...ordem })
+            }
           }
         }
 
@@ -757,7 +802,7 @@ function App() {
         // Para a O.S. atualmente aberta, consulta também a tabela diretamente.
         // Isso evita que o PWA fique com status antigo quando o painel acabou
         // de encerrar a O.S. ou alterou o responsável.
-        if (ordemAbertaIdAtual) {
+        if (ordemAbertaIdAtual && !funcionario.pode_gerenciar_os) {
           try {
             const { data: ordemDireta, error: erroDireto } =
               await supabase
@@ -854,6 +899,7 @@ function App() {
       funcionario?.codigo_acesso,
       funcionario?.usa_comissao,
       funcionario?.pode_criar_os,
+      funcionario?.pode_gerenciar_os,
       ordemAbertaIdAtual,
     ])
   useEffect(() => {
@@ -884,8 +930,43 @@ function App() {
     telaPrincipal,
     carregarMinhasOrdens,
   ])
+  useEffect(() => {
+    if (!funcionario?.pode_gerenciar_os) {
+      setTecnicosFiltroOS([])
+      return
+    }
+    let ativo = true
+    async function carregarTecnicosFiltroOS() {
+      const { data, error } = await supabase.rpc('buscar_tecnicos_filtro_os_pwa')
+      if (error) {
+        console.error('ERRO AO CARREGAR TÉCNICOS PARA FILTRO:', error)
+        return
+      }
+      if (ativo) setTecnicosFiltroOS((data ?? []) as Array<{ id: string; nome: string }>)
+    }
+    void carregarTecnicosFiltroOS()
+    return () => { ativo = false }
+  }, [funcionario?.id, funcionario?.pode_gerenciar_os])
+
   const mesAtual = obterMesAtualCuiaba()
   const ordensVisiveis = useMemo(() => {
+    if (funcionario?.pode_gerenciar_os) {
+      let filtradas = [...minhasOrdens]
+      if (filtroGerencialOS === 'criadas') {
+        filtradas = filtradas.filter(ordem => ordem.criado_por_id === funcionario.id)
+      } else if (filtroGerencialOS === 'tecnico') {
+        filtradas = tecnicoSelecionadoOS
+          ? filtradas.filter(ordem => ordem.responsavel_id === tecnicoSelecionadoOS)
+          : []
+      } else if (filtroGerencialOS === 'sem_tecnico') {
+        filtradas = filtradas.filter(ordem => !ordem.responsavel_id)
+      }
+      return filtradas.sort((a, b) =>
+        new Date(b.updated_at || b.data_entrada || 0).getTime() -
+        new Date(a.updated_at || a.data_entrada || 0).getTime(),
+      )
+    }
+
     const abertas = minhasOrdens.filter(
       ordem => !statusOSFechada(ordem.status),
     )
@@ -914,7 +995,7 @@ function App() {
       ordenarMaisRecentes(a, b, 'data_conclusao'),
     )
     return [...abertas, ...encerradasDoMes]
-  }, [minhasOrdens, mesOS, funcionario?.usa_comissao])
+  }, [minhasOrdens, mesOS, funcionario?.usa_comissao, funcionario?.pode_gerenciar_os, funcionario?.id, filtroGerencialOS, tecnicoSelecionadoOS])
   const comissoesDoMes = minhasOrdens.filter(ordem => {
     if (!statusEntraNaComissao(ordem.status)) return false
     const competencia = ordem.competencia_comissao
@@ -973,6 +1054,24 @@ function App() {
   ): Promise<OrdemServicoPWA | null> {
     if (!funcionario?.id) {
       return null
+    }
+
+    if (funcionario.pode_gerenciar_os) {
+      const { data, error } = await supabase.rpc('buscar_os_equipe_pwa', {
+        p_ordem_servico_id: ordemId,
+      })
+      if (error) throw error
+      const ordemAtual = ((data ?? []) as OrdemServicoPWA[])[0] ?? null
+      if (ordemAtual) {
+        setMinhasOrdens(anterior => {
+          const existe = anterior.some(item => item.id === ordemId)
+          return existe
+            ? anterior.map(item => item.id === ordemId ? ordemAtual : item)
+            : [ordemAtual, ...anterior]
+        })
+        setOrdemAberta(ordemAtual)
+      }
+      return ordemAtual
     }
 
     if (funcionario.pode_criar_os) {
@@ -1090,6 +1189,7 @@ function App() {
     if (!funcionario) {
       return
     }
+    setModoEdicaoGerencialOS(false)
     try {
       setCarregandoDetalhesOS(true)
       setErroOrdens('')
@@ -1100,10 +1200,15 @@ function App() {
       const ordemParaAbrir =
         ordemAtual || ordem
       setOrdemAberta(ordemParaAbrir)
+      if (funcionario.pode_gerenciar_os) {
+        setPercentualDescontoGerente(
+          String(Number(ordemParaAbrir.percentual_desconto ?? 0).toFixed(2)).replace('.', ','),
+        )
+      }
       setEntradaDaOrdem(null)
       setTarefasOriginais([])
       const entradaPromise =
-        ordemParaAbrir.entrada_id
+        ordemParaAbrir.entrada_id && !funcionario.pode_gerenciar_os
           ? supabase
               .from('entradas_veiculos')
               .select(
@@ -1132,7 +1237,11 @@ function App() {
               error: null,
             })
       const tarefasPromise =
-        ordemParaAbrir.criado_por_id === funcionario.id
+        funcionario.pode_gerenciar_os
+          ? supabase.rpc('buscar_itens_os_equipe_pwa', {
+              p_ordem_servico_id: ordemParaAbrir.id,
+            })
+          : ordemParaAbrir.criado_por_id === funcionario.id
           ? supabase.rpc('buscar_itens_minha_os_criada_pwa', {
               p_codigo: funcionario.codigo_acesso,
               p_ordem_servico_id: ordemParaAbrir.id,
@@ -1170,7 +1279,7 @@ function App() {
       }
       setEntradaDaOrdem(
         (entradaResult.data as EntradaOS | null) ??
-          (!ordemParaAbrir.entrada_id ? {
+          (!ordemParaAbrir.entrada_id || funcionario.pode_gerenciar_os ? {
             id: '',
             empresa_id: ordemParaAbrir.empresa_id,
             placa: ordemParaAbrir.placa ?? null,
@@ -1251,9 +1360,14 @@ function App() {
       setCarregandoDetalhesOS(false)
     }
   }
+  const osEncerrada = !!ordemAberta && statusOSFechada(ordemAberta.status)
   const osEditavel =
     !!ordemAberta &&
-    !statusOSFechada(ordemAberta.status)
+    ordemAberta.status !== 'cancelada' &&
+    (
+      !osEncerrada ||
+      (funcionario?.pode_gerenciar_os === true && modoEdicaoGerencialOS)
+    )
   useEffect(() => {
     try {
       const salvo = localStorage.getItem(
@@ -1480,6 +1594,112 @@ function App() {
       setFinalizandoOS(false)
     }
   }
+  function editarOSGerenciada() {
+    if (!ordemAberta || !funcionario?.pode_gerenciar_os) return
+    if (ordemAberta.status === 'cancelada') {
+      alert('Uma O.S. cancelada não pode ser editada por esta tela.')
+      return
+    }
+    setModoEdicaoGerencialOS(true)
+  }
+  async function salvarOSGerenciada(encerrarDepois = false) {
+    if (!ordemAberta || !funcionario?.pode_gerenciar_os || finalizacaoEmAndamento.current) return
+    if (!osEditavel) {
+      alert('Esta O.S. está encerrada. Reabra antes de editar.')
+      return
+    }
+
+    const linhas = [
+      ...linhasServico.map(linha => ({ ...linha, tipo: 'servico' as const })),
+      ...linhasPecas.map(linha => ({ ...linha, tipo: 'peca' as const })),
+    ]
+    const itens = linhas
+      .filter(linha => linha.descricao.trim())
+      .map((linha, index) => ({
+        id: linha.id || null,
+        tipo: linha.tipo,
+        descricao: linha.descricao.trim(),
+        quantidade: linha.quantidade.trim() ? converterNumero(linha.quantidade) : 1,
+        valor_unitario: linha.valor.trim() ? converterNumero(linha.valor) : 0,
+        ordem: index + 1,
+      }))
+
+    if (itens.some(item => !Number.isFinite(item.quantidade) || item.quantidade <= 0)) {
+      alert('A quantidade de cada item deve ser maior que zero.')
+      return
+    }
+    if (itens.some(item => !Number.isFinite(item.valor_unitario) || item.valor_unitario < 0)) {
+      alert('O preço dos itens não pode ser negativo.')
+      return
+    }
+    const desconto = converterNumero(percentualDescontoGerente)
+    if (!Number.isFinite(desconto) || desconto < 0 || desconto > 100) {
+      alert('O desconto deve ficar entre 0 e 100%.')
+      return
+    }
+
+    try {
+      finalizacaoEmAndamento.current = true
+      setFinalizandoOS(true)
+      const { data, error } = await supabase.rpc('salvar_os_equipe_pwa', {
+        p_ordem_servico_id: ordemAberta.id,
+        p_itens: itens,
+        p_percentual_desconto: desconto,
+      })
+      if (error) throw error
+      const salvo = Array.isArray(data) ? data[0] : data
+      if (!salvo) throw new Error('O banco não retornou a O.S. atualizada.')
+
+      if (encerrarDepois) {
+        const { error: erroStatus } = await supabase.rpc('alterar_status_os_equipe_pwa', {
+          p_ordem_servico_id: ordemAberta.id,
+          p_novo_status: 'concluida',
+        })
+        if (erroStatus) throw erroStatus
+      }
+
+      await carregarMinhasOrdens(false)
+      const mensagem = encerrarDepois
+        ? 'O.S. salva e encerrada com sucesso!'
+        : 'Alterações da O.S. salvas com sucesso!'
+      alert(mensagem)
+      await abrirMinhaOS(ordemAberta)
+    } catch (error: any) {
+      console.error('ERRO AO SALVAR O.S. DA EQUIPE:', error)
+      alert(error?.message || 'Não foi possível salvar a O.S.')
+    } finally {
+      finalizacaoEmAndamento.current = false
+      setFinalizandoOS(false)
+    }
+  }
+
+  async function reabrirOSGerenciada() {
+    if (!ordemAberta || !funcionario?.pode_gerenciar_os || finalizacaoEmAndamento.current) return
+    if (ordemAberta.status === 'cancelada') {
+      alert('Uma O.S. cancelada não pode ser reaberta por esta tela.')
+      return
+    }
+    if (!window.confirm(`Deseja reabrir a O.S. #${ordemAberta.numero ?? ''}?`)) return
+    try {
+      finalizacaoEmAndamento.current = true
+      setFinalizandoOS(true)
+      const { error } = await supabase.rpc('alterar_status_os_equipe_pwa', {
+        p_ordem_servico_id: ordemAberta.id,
+        p_novo_status: 'em_andamento',
+      })
+      if (error) throw error
+      alert('O.S. reaberta com sucesso!')
+      await carregarMinhasOrdens(false)
+      await abrirMinhaOS(ordemAberta)
+    } catch (error: any) {
+      console.error('ERRO AO REABRIR O.S.:', error)
+      alert(error?.message || 'Não foi possível reabrir a O.S.')
+    } finally {
+      finalizacaoEmAndamento.current = false
+      setFinalizandoOS(false)
+    }
+  }
+
   async function finalizarEnviarOS() {
     if (
       !ordemAberta ||
@@ -3272,7 +3492,7 @@ setVeiculoEncontrado(
             </button>
             )}
 
-            {(funcionario.usa_comissao || funcionario.pode_criar_os) && (
+            {(funcionario.usa_comissao || funcionario.pode_criar_os || funcionario.pode_gerenciar_os) && (
             <button
               type="button"
               onClick={() =>
@@ -3339,7 +3559,7 @@ setVeiculoEncontrado(
           </div>
         </header>
 
-        {(funcionario.usa_comissao || funcionario.pode_criar_os) && telaPrincipal ===
+        {(funcionario.usa_comissao || funcionario.pode_criar_os || funcionario.pode_gerenciar_os) && telaPrincipal ===
           'ordens' && (
           <section
             className="card"
@@ -3383,20 +3603,67 @@ setVeiculoEncontrado(
                         marginBottom: '4px',
                       }}
                     >
-                      O.S. criadas por você ou atribuídas a{' '}
-                      <strong
-                        style={{
-                          color: '#fff',
-                        }}
-                      >
-                        {funcionario.nome}
-                      </strong>
+                      {funcionario.pode_gerenciar_os
+                        ? 'Consulta e gestão das O.S. de toda a equipe.'
+                        : <>O.S. criadas por você ou atribuídas a <strong style={{ color: '#fff' }}>{funcionario.nome}</strong></>}
                     </p>
+
+                    {funcionario.pode_gerenciar_os && (
+                      <div style={{ marginTop: '12px', display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '7px', width: '100%' }}>
+                        {([
+                          ['todas', 'TODAS'],
+                          ['criadas', 'CRIADAS POR MIM'],
+                          ['tecnico', 'POR TÉCNICO'],
+                          ['sem_tecnico', 'SEM TÉCNICO'],
+                        ] as const).map(([valor, rotulo]) => (
+                          <button
+                            key={valor}
+                            type="button"
+                            onClick={() => {
+                              setFiltroGerencialOS(valor)
+                              if (valor !== 'tecnico') setTecnicoSelecionadoOS('')
+                            }}
+                            style={{
+                              minHeight: '42px',
+                              padding: '9px 7px',
+                              border: filtroGerencialOS === valor ? '2px solid #e30613' : '1px solid #444',
+                              borderRadius: '9px',
+                              background: filtroGerencialOS === valor ? 'rgba(227,6,19,0.14)' : '#181818',
+                              color: '#fff',
+                              fontSize: '11px',
+                              fontWeight: 900,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {rotulo}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {funcionario.pode_gerenciar_os && filtroGerencialOS === 'tecnico' && (
+                      <div style={{ marginTop: '9px', display: 'grid', gap: '6px', maxWidth: '100%' }}>
+                        <label htmlFor="tecnico-filtro-os" style={{ color: '#aaa', fontSize: '10px', fontWeight: 900 }}>SELECIONE O TÉCNICO</label>
+                        <select
+                          id="tecnico-filtro-os"
+                          value={tecnicoSelecionadoOS}
+                          onChange={event => setTecnicoSelecionadoOS(event.target.value)}
+                          style={{ width: '100%', minHeight: '44px', padding: '10px', border: '1px solid #444', borderRadius: '9px', background: '#181818', color: '#fff', fontWeight: 700 }}
+                        >
+                          <option value="">Escolha um técnico</option>
+                          {tecnicosFiltroOS
+                            .filter(tecnico => minhasOrdens.some(ordem => ordem.responsavel_id === tecnico.id))
+                            .map(tecnico => (
+                              <option key={tecnico.id} value={tecnico.id}>{tecnico.nome}</option>
+                            ))}
+                        </select>
+                      </div>
+                    )}
 
                     <div
                       style={{
                         marginTop: '10px',
-                        display: 'grid',
+                        display: funcionario.pode_gerenciar_os ? 'none' : 'grid',
                         gap: '6px',
                         maxWidth: '220px',
                       }}
@@ -3686,7 +3953,14 @@ setVeiculoEncontrado(
                               {ordem.titulo}
                             </div>
 
-                            {encerrada && (
+                            {funcionario.pode_gerenciar_os && (
+                              <div style={{ marginTop: '9px', color: '#bbb', fontSize: '11px', lineHeight: 1.5 }}>
+                                <div><strong style={{ color: '#fff' }}>TÉCNICO:</strong> {ordem.responsavel_nome || 'SEM TÉCNICO ATRIBUÍDO'}</div>
+                                <div><strong style={{ color: '#fff' }}>CRIADA POR:</strong> {ordem.criador_nome || 'NÃO IDENTIFICADO'}</div>
+                              </div>
+                            )}
+
+                            {encerrada && !funcionario.pode_gerenciar_os && (
                               <div
                                 style={{
                                   marginTop: '9px',
@@ -4568,6 +4842,21 @@ setVeiculoEncontrado(
                           <strong>{formatarMoedaNumero(totalPecas)}</strong>
                         </div>
 
+                        {funcionario.pode_gerenciar_os && osEditavel && (
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', color: '#fbbf24', fontSize: '13px', fontWeight: 800 }}>
+                            <label htmlFor="desconto-gerencial-os">DESCONTO DA O.S. (%)</label>
+                            <input
+                              id="desconto-gerencial-os"
+                              type="text"
+                              inputMode="decimal"
+                              value={percentualDescontoGerente}
+                              onChange={event => setPercentualDescontoGerente(event.target.value)}
+                              disabled={finalizandoOS}
+                              style={{ width: '92px', minHeight: '40px', textAlign: 'right', padding: '8px', border: '1px solid #6b571d', borderRadius: '8px', background: '#17140d', color: '#fff', fontWeight: 900 }}
+                            />
+                          </div>
+                        )}
+
                         <div
                           style={{
                             display: 'flex',
@@ -4580,13 +4869,49 @@ setVeiculoEncontrado(
                           <span>TOTAL DA O.S.</span>
                           <strong>
                             {osEditavel
-                              ? formatarMoedaNumero(totalOrdemAberta)
+                              ? formatarMoedaNumero(
+                                  funcionario.pode_gerenciar_os
+                                    ? totalOrdemAberta * (1 - Math.min(100, Math.max(0, converterNumero(percentualDescontoGerente))) / 100)
+                                    : totalOrdemAberta,
+                                )
                               : formatarMoeda(ordemAberta.valor_total ?? totalOrdemAberta)}
                           </strong>
                         </div>
                       </div>
 
-                      {osEditavel && (
+                      {funcionario.pode_gerenciar_os ? (
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '9px', marginTop: '18px' }}>
+                          {osEditavel ? (
+                            <>
+                              <button type="button" onClick={() => void salvarOSGerenciada(false)} disabled={finalizandoOS} style={{ gridColumn: osEncerrada ? '1 / -1' : 'auto', minHeight: '50px', padding: '12px 8px', border: '1px solid #555', borderRadius: '10px', background: '#222', color: '#fff', fontWeight: 900, fontSize: '13px', cursor: 'pointer' }}>
+                                {finalizandoOS ? 'SALVANDO...' : 'SALVAR ALTERAÇÕES'}
+                              </button>
+                              {osEncerrada ? (
+                                <button type="button" onClick={() => void abrirMinhaOS(ordemAberta)} disabled={finalizandoOS} style={{ minHeight: '50px', padding: '12px 8px', border: '1px solid #555', borderRadius: '10px', background: '#333', color: '#fff', fontWeight: 900, fontSize: '13px', cursor: 'pointer' }}>
+                                  CANCELAR EDIÇÃO
+                                </button>
+                              ) : (
+                                <button type="button" onClick={() => void salvarOSGerenciada(true)} disabled={finalizandoOS} style={{ minHeight: '50px', padding: '12px 8px', border: 'none', borderRadius: '10px', background: '#16a34a', color: '#fff', fontWeight: 900, fontSize: '13px', cursor: 'pointer' }}>
+                                  {finalizandoOS ? 'ENCERRANDO...' : 'SALVAR E ENCERRAR'}
+                                </button>
+                              )}
+                            </>
+                          ) : ordemAberta.status !== 'cancelada' ? (
+                            <>
+                              <button type="button" onClick={() => void reabrirOSGerenciada()} disabled={finalizandoOS} style={{ minHeight: '50px', padding: '12px 8px', border: '1px solid #e30613', borderRadius: '10px', background: 'rgba(227,6,19,0.14)', color: '#fff', fontWeight: 900, fontSize: '13px', cursor: 'pointer' }}>
+                                {finalizandoOS ? 'REABRINDO...' : 'REABRIR O.S.'}
+                              </button>
+                              <button type="button" onClick={editarOSGerenciada} disabled={finalizandoOS} style={{ minHeight: '50px', padding: '12px 8px', border: '1px solid #555', borderRadius: '10px', background: '#222', color: '#fff', fontWeight: 900, fontSize: '13px', cursor: 'pointer' }}>
+                                EDITAR O.S.
+                              </button>
+                            </>
+                          ) : (
+                            <div style={{ gridColumn: '1 / -1', padding: '12px', border: '1px solid #633', borderRadius: '9px', color: '#f99', fontSize: '12px', textAlign: 'center' }}>
+                              O.S. cancelada. Não é possível editar ou reabrir por esta tela.
+                            </div>
+                          )}
+                        </div>
+                      ) : osEditavel && (
                         <button
                           type="button"
                           onClick={() =>
@@ -4597,33 +4922,8 @@ setVeiculoEncontrado(
                                 : finalizarEnviarOS()
                             )
                           }
-                          disabled={
-                            finalizandoOS
-                          }
-                          style={{
-                            width:
-                              '100%',
-                            maxWidth:
-                              '100%',
-                            marginTop:
-                              '18px',
-                            padding:
-                              '16px',
-                            border:
-                              'none',
-                            borderRadius:
-                              '10px',
-                            background:
-                              '#16a34a',
-                            color:
-                              '#fff',
-                            fontWeight:
-                              900,
-                            fontSize:
-                              '16px',
-                            cursor:
-                              'pointer',
-                          }}
+                          disabled={finalizandoOS}
+                          style={{ width: '100%', maxWidth: '100%', marginTop: '18px', padding: '16px', border: 'none', borderRadius: '10px', background: '#16a34a', color: '#fff', fontWeight: 900, fontSize: '16px', cursor: 'pointer' }}
                         >
                           {finalizandoOS
                             ? 'SALVANDO...'
